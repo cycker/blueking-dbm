@@ -19,6 +19,7 @@ from .host_performance_query import HostPerformanceQueryMcpToolsViewSet
 from .inspection_reports import InspectionReportMcpToolsViewSet
 from .mcp_callee_plan import McpCalleePlanMcpToolsViewSet
 from .promql_query import PromQLQueryMcpToolsViewSet
+from .redis_keystat import Team2AdminRedisKeystatMcpToolsViewSet
 from .resource_param_query import ResourceParamQueryMcpToolsViewSet
 from .resource_replenish import HcmResourceReplenishMcpToolsViewSet
 from .set_cluster_tags import Team2AdminClusterTagMcpToolsViewSet
