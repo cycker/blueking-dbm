@@ -25,6 +25,7 @@ from backend.dbm_aiagent.mcp_tools.common.views import (
     TaskflowQueryMcpToolsViewSet,
     Team2AdminBillMcpToolsViewSet,
     Team2AdminClusterTagMcpToolsViewSet,
+    Team2AdminRedisKeystatMcpToolsViewSet,
     TicketOperationMcpToolsViewSet,
 )
 from backend.dbm_aiagent.mcp_tools.common.views.alarm_query import MonitorQueryMcpToolsViewSet
@@ -52,4 +53,5 @@ routers.register(r"", HcmResourceReplenishMcpToolsViewSet, basename="mcp-resourc
 routers.register(r"", Team2AdminBillMcpToolsViewSet, basename="mcp-team2admin-bill")
 routers.register(r"", InspectionReportMcpToolsViewSet, basename="mcp-team2admin-inspection-reports")
 routers.register(r"", Team2AdminClusterTagMcpToolsViewSet, basename="mcp-team2admin-cluster-tags")
+routers.register(r"", Team2AdminRedisKeystatMcpToolsViewSet, basename="mcp-team2admin-redis-keystat")
 urlpatterns = routers.urls

@@ -832,9 +832,10 @@ BK_APIGW_STAGE_MCP_SERVERS = [
     {
         "name": "team2admin-mcp",
         "description": """Team2 DBA admin MCP tools, including:
-        1. generic ticket submission for whitelisted ticket types (REDIS_CLUSTER_APPLY, REDIS_SCALE_UPDOWN)
+        1. generic ticket submission for whitelisted ticket types (REDIS_CLUSTER_APPLY, REDIS_SCALE_UPDOWN, REDIS_KEYSTAT)
         2. inspection report queries by db_type (redis/mongodb), supporting platform-wide queries and pagination
-        3. cluster tag management (update/add/remove)""",
+        3. cluster tag management (update/add/remove)
+        4. redis memory analysis (keystat) records, details and big-key rank queries""",
         # 主动授权 app_code
         "target_app_codes": [env.APP_CODE, "ai-dbm"],
         "labels": ["team2admin-mcp"],
