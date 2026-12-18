@@ -97,6 +97,7 @@ def tendis_cluster(clusters: QuerySet) -> List[Dict]:
                 "cluster_type": cluster.cluster_type,
                 "major_version": cluster.major_version,
                 "region": cluster.region,
+                "bk_cloud_region": cluster.bk_cloud_region or "",
                 "{}_status_set".format(MachineType.TWEMPROXY): proxy_status_set,
                 "{}_set".format(MachineType.TWEMPROXY): proxyinstance_set,
                 "{}_set".format(InstanceRole.REDIS_MASTER): master_instance_set,

@@ -255,6 +255,11 @@ class MigrateActKwargs:
             # 亲和性默认为跨园区CROS_SUBZONE
             "disaster_tolerance_level": "CROS_SUBZONE",
         }
+        # 源集群已有云地域才按云口径落库；否则继续用原来的 region，避免把城市写丢
+        bk_cloud_region = self.source_cluster_info.get("bk_cloud_region") or ""
+        if bk_cloud_region:
+            info["bk_cloud_region"] = bk_cloud_region
+            info["cloud_zone_list"] = list(self.source_cluster_info.get("cloud_zone_list") or [])
         if self.source_cluster_info.get("cluster_type") == ClusterType.MongoReplicaSet.value:
             # role转换
             # 找出backup,immute_domain
@@ -457,6 +462,7 @@ class MigrateActKwargs:
             "name": self.source_cluster_info.get("cluster_id"),
             "clb": self.source_cluster_info.get("clb"),
             "region": self.source_cluster_info.get("region"),
+            "bk_cloud_region": self.source_cluster_info.get("bk_cloud_region") or "",
             "created_by": self.source_cluster_info.get("mongodb_dbas").split(",")[0],
             "meta_func_name": MongoDBMigrateMeta.add_clb_domain.__name__,
         }

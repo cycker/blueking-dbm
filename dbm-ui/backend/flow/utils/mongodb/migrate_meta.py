@@ -20,6 +20,7 @@ from backend.db_meta.api.cluster.mongorepset import pkg_create_mongoset
 from backend.db_meta.enums import ClusterEntryType
 from backend.db_meta.enums.cluster_type import ClusterType
 from backend.db_meta.models import CLBEntryDetail, Cluster, ClusterEntry, Machine
+from backend.db_services.dbresource.apply_protocol import usable_region
 from backend.flow.consts import MongoDBManagerUser
 from backend.flow.utils import dns_manage
 from backend.flow.utils.mongodb.mongodb_conf_file import resolve_flow_dbconf_level_value, upsert_mongodb_cluster_dbconf
@@ -179,6 +180,8 @@ class MongoDBMigrateMeta(object):
                     spec_id=self.info["spec_id"],
                     spec_config=self.info["spec_config"],
                     disaster_tolerance_level=self.info.get("disaster_tolerance_level", "NONE"),
+                    bk_cloud_region=self.info.get("bk_cloud_region") or "",
+                    cloud_zone_list=self.info["cloud_zone_list"] if "cloud_zone_list" in self.info else None,
                 )
             elif self.info["cluster_type"] == ClusterType.MongoShardedCluster.value:
                 pkg_create_mongo_cluster(
@@ -196,6 +199,8 @@ class MongoDBMigrateMeta(object):
                     region=self.info["region"],
                     machine_specs=self.info["machine_specs"],
                     disaster_tolerance_level=self.info.get("disaster_tolerance_level", "NONE"),
+                    bk_cloud_region=self.info.get("bk_cloud_region") or "",
+                    cloud_zone_list=self.info["cloud_zone_list"] if "cloud_zone_list" in self.info else None,
                 )
         except Exception as e:
             logger.error("add relationship to meta fail, error:{}".format(str(e)))
@@ -270,7 +275,7 @@ class MongoDBMigrateMeta(object):
             clb_ip=self.info["clb"]["clb_ip"],
             clb_id=self.info["clb"]["clb_id"],
             listener_id=self.info["clb"]["clb_listener_id"],
-            clb_region=self.info["region"],
+            clb_region=usable_region(cluster.bk_cloud_region, self.info.get("region")),
             entry_id=clb_cluster_entry.id,
             creator=self.info["created_by"],
         )

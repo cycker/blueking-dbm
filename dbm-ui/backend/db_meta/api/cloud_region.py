@@ -75,3 +75,38 @@ def resolve_zone_list(machines, cloud_zone_list: List[str] = None) -> List[int]:
     if len(cloud_zones) == 1:
         return zone_ids[:1]
     return list(dict.fromkeys(zone_ids))
+
+
+def resolve_cluster_location(
+    bk_cloud_region: str = "",
+    cloud_zone_list: List[str] = None,
+    machines=None,
+    region: str = "",
+    zone_list: List[int] = None,
+) -> dict:
+    """集群落库的位置字段
+
+    传了云地域，或显式传了 cloud_zone_list（含空列表，表示可用区随机）时，
+    写入云字段，并用部署机器回填旧的 region / zone_list。
+    两者都没传时保留调用方给的旧值，避免未改造入口把存量城市写丢。
+    """
+    use_cloud = bool(str(bk_cloud_region or "").strip()) or cloud_zone_list is not None
+    if not use_cloud:
+        return {
+            "bk_cloud_region": "",
+            "cloud_zone_list": [],
+            "region": region or "",
+            "zone_list": list(zone_list or []),
+        }
+
+    zones = [zone for zone in (cloud_zone_list or []) if zone]
+    logical_city = resolve_logical_city(bk_cloud_region, machines)
+    # 机器还没挂上逻辑城市时保留调用方原来的 region，避免部署回填把城市写成空串
+    if not str(logical_city or "").strip():
+        logical_city = region or ""
+    return {
+        "bk_cloud_region": str(bk_cloud_region or "").strip(),
+        "cloud_zone_list": zones,
+        "region": logical_city,
+        "zone_list": resolve_zone_list(machines, zones),
+    }

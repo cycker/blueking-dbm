@@ -29,6 +29,16 @@ logger = logging.getLogger("root")
 # 「地域随机」的哨兵值，不是真实地域，用到云地域的场景必须先过滤
 RANDOM_REGION = "default"
 
+
+def usable_region(*candidates) -> str:
+    """按顺序取第一个真实地域。空串和 `default` 都视为没指定。"""
+    for value in candidates:
+        region = str(value or "").strip()
+        if region and region != RANDOM_REGION:
+            return region
+    return ""
+
+
 # 位置主维：云可用区，v2 显式传，避免服务端按园区口径兜底
 CLOUD_ZONE_DIMENSION = "bk_cloud_zone"
 

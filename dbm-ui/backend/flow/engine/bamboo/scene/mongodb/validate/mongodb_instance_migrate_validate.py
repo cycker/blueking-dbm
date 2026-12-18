@@ -196,7 +196,10 @@ class MongodbInstanceMigrateValidator(MongoDBBaseValidator):
         region_set = set()
         region_info, msg = {}, ""
         for cluster in self.row_replica_set_clusster_info:
-            region = cluster.region
+            # default 是地域随机，不当成真实地域；没回填云地域时仍用逻辑城市
+            from backend.db_services.dbresource.apply_protocol import usable_region
+
+            region = usable_region(cluster.bk_cloud_region, cluster.region)
             if region not in region_info:
                 region_info[region] = []
             region_info[region].append(cluster.name)

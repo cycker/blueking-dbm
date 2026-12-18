@@ -19,6 +19,7 @@ from backend.db_meta import api
 from backend.db_meta.enums import ClusterEntryType
 from backend.db_meta.enums.cluster_type import ClusterType
 from backend.db_meta.models import Cluster, ClusterEntry
+from backend.db_services.dbresource.apply_protocol import usable_region
 from backend.env import CLB_DOMAIN
 from backend.flow.utils import dns_manage
 
@@ -143,7 +144,7 @@ def create_lb_and_register_target(cluster_id: int) -> Dict[str, Any]:
     if ClusterEntryType.CLB.value in cluster["clusterentry_set"]:
         message = "clb of cluster:{} has existed".format(immute_domain)
         return response_fail(code=3, message=message)
-    region = cluster["region"]
+    region = usable_region(cluster.get("bk_cloud_region"), cluster.get("region"))
     ips = cluster["twemproxy_set"]
     bk_biz_id = cluster["bk_biz_id"]
 
@@ -186,7 +187,7 @@ def add_clb_info_to_meta(output: Dict[str, Any], cluster_id: int, creator: str) 
                         "clb_ip": clb_ip,
                         "clb_id": output["data"]["loadbalancerid"],
                         "clb_listener_id": output["data"]["listenerid"],
-                        "clb_region": cluster["region"],
+                        "clb_region": usable_region(cluster.get("bk_cloud_region"), cluster.get("region")),
                     }
                 ],
                 creator,

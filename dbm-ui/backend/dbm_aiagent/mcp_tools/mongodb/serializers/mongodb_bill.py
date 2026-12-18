@@ -36,6 +36,14 @@ def _validate_spec_whitelist(spec_ids):
         raise serializers.ValidationError(_("spec_id {} 不可用，请先调用 list_mongodb_specs 获取可选规格").format(disallowed))
 
 
+def _validate_cloud_zone_needs_region(attrs):
+    """指定了云可用区就必须带真实云地域，default 表示随机，不能和可用区一起用。"""
+    zones = [str(zone).strip() for zone in (attrs.get("bk_cloud_zone_list") or []) if str(zone).strip()]
+    region = str(attrs.get("bk_cloud_region") or "").strip()
+    if zones and (not region or region == "default"):
+        raise serializers.ValidationError(_("指定 bk_cloud_zone_list 时必须同时传非 default 的 bk_cloud_region"))
+
+
 def _resource_spec_spec_ids(resource_spec):
     if not isinstance(resource_spec, dict):
         return []
@@ -81,6 +89,18 @@ class SubmitBillMongoReplicaSetApplyInputSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         default="default",
+    )
+    bk_cloud_region = serializers.CharField(
+        help_text=_("云地域，如 ap-guangzhou；不指定时留空"),
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    bk_cloud_zone_list = serializers.ListField(
+        help_text=_("云可用区列表，空表示不限可用区"),
+        child=serializers.CharField(allow_blank=True),
+        required=False,
+        default=list,
     )
     disaster_tolerance_level = serializers.ChoiceField(
         help_text=_("容灾级别"),
@@ -135,6 +155,7 @@ class SubmitBillMongoReplicaSetApplyInputSerializer(serializers.Serializer):
                 pass
         elif ip_source == IpSource.MANUAL_INPUT.value and not attrs.get("nodes"):
             raise serializers.ValidationError(_("manual_input 时 nodes 必填"))
+        _validate_cloud_zone_needs_region(attrs)
         _validate_spec_whitelist([attrs["spec_id"], *_resource_spec_spec_ids(attrs.get("resource_spec"))])
         return attrs
 
@@ -150,6 +171,18 @@ class SubmitBillMongoShardApplyInputSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         default="default",
+    )
+    bk_cloud_region = serializers.CharField(
+        help_text=_("云地域，如 ap-guangzhou；不指定时留空"),
+        required=False,
+        allow_blank=True,
+        default="",
+    )
+    bk_cloud_zone_list = serializers.ListField(
+        help_text=_("云可用区列表，空表示不限可用区"),
+        child=serializers.CharField(allow_blank=True),
+        required=False,
+        default=list,
     )
     disaster_tolerance_level = serializers.ChoiceField(
         help_text=_("容灾级别"),
@@ -218,5 +251,6 @@ class SubmitBillMongoShardApplyInputSerializer(serializers.Serializer):
         ip_source = attrs.get("ip_source")
         if ip_source == IpSource.MANUAL_INPUT.value and not attrs.get("nodes"):
             raise serializers.ValidationError(_("manual_input 时 nodes 必填"))
+        _validate_cloud_zone_needs_region(attrs)
         _validate_spec_whitelist(_resource_spec_spec_ids(attrs.get("resource_spec")))
         return attrs

@@ -9,12 +9,14 @@ from django.utils import timezone
 
 from backend.configuration.constants import AffinityEnum
 from backend.db_meta.enums import ClusterType, MachineType
+from backend.db_services.dbresource.apply_protocol import build_v2_apply_params
 from backend.db_services.mongodb.autofix.enums import MongoAutofixConfirmResult, MongoAutofixStatus
 from backend.db_services.mongodb.autofix.mongodb_autofix_ticket import (
     GROUP_WAIT_MINUTES,
     _core_is_untriaged,
     _core_needs_replace_slot,
     _merge_connected_shard_groups,
+    applied_hosts_as_current,
     ensure_affinity_groups,
     survivor_current_hosts,
 )
@@ -23,6 +25,7 @@ from backend.ticket.builders.mongodb.mongo_autofix import (
     assign_applied_hosts,
     iter_replace_groups,
 )
+from backend.ticket.constants import TicketType
 
 
 def _host(ip, spec_id=1, group="shard:9:s1", bk_host_id=None):
@@ -67,7 +70,14 @@ class TestReplaceGroups:
 
 
 class TestReplaceAffinitySpec:
-    def test_count_and_current_hosts_without_pinning_fault_zone(self):
+    def _builder(self, info):
+        builder = MongoDBAutofixResourceParamBuilder.__new__(MongoDBAutofixResourceParamBuilder)
+        builder.ticket = SimpleNamespace(bk_biz_id=3, ticket_type=TicketType.MONGODB_AUTOFIX)
+        builder.ticket_data = {"infos": [info]}
+        return builder
+
+    def test_keeps_exclude_zones_and_skips_short_include_list(self):
+        """排除可用区要带到分组申请；集群只有 1 个可用区时不能写成包含列表，否则跨可用区会被拒单。"""
         hosts = [_host("127.0.0.1", bk_host_id=11), _host("127.0.0.2", bk_host_id=12)]
         info = {
             "cluster_ids": [9],
@@ -75,35 +85,122 @@ class TestReplaceAffinitySpec:
             "mongod_list": hosts,
             "mongos_list": [],
             "prior_current_hosts": [
-                {"ip": "127.0.0.99", "bk_host_id": 99, "sub_zone": "sz", "sub_zone_id": "3", "rack_id": "7"}
+                {"ip": "127.0.0.99", "bk_host_id": 99, "sub_zone": "sz", "sub_zone_id": "3", "rack_id": "7"},
+                {
+                    "ip": "127.0.0.98",
+                    "bk_host_id": 98,
+                    "bk_cloud_zone": "ap-shenzhen-2",
+                    "sub_zone": "sz",
+                    "sub_zone_id": "3",
+                    "rack_id": "7",
+                },
             ],
-            "resource_spec": {},
+            "resource_spec": {
+                "127.0.0.1": {"location_spec": {"exclude_bk_cloud_zone_list": ["ap-shenzhen-1"]}},
+                "127.0.0.2": {"location_spec": {"exclude_bk_cloud_zone_list": ["ap-shenzhen-1"]}},
+            },
         }
         cluster = SimpleNamespace(
             id=9,
             bk_cloud_id=0,
             region="深圳",
+            bk_cloud_region="ap-shenzhen",
+            cloud_zone_list=["ap-shenzhen-3"],
             disaster_tolerance_level=AffinityEnum.CROSS_SUBZONE_STRONG,
             zone_list=[5, 6],
         )
-        builder = MongoDBAutofixResourceParamBuilder.__new__(MongoDBAutofixResourceParamBuilder)
-        builder.ticket = SimpleNamespace(bk_biz_id=3)
-        builder.ticket_data = {"infos": [info]}
-        survivors = [{"ip": "127.0.0.8", "bk_host_id": 8, "sub_zone": "a", "sub_zone_id": "1", "rack_id": "2"}]
+        survivors = [
+            {
+                "ip": "127.0.0.8",
+                "bk_host_id": 8,
+                "bk_cloud_zone": "ap-shenzhen-2",
+                "sub_zone": "a",
+                "sub_zone_id": "1",
+                "rack_id": "2",
+            }
+        ]
         with patch(
             "backend.ticket.builders.mongodb.mongo_autofix.Cluster.objects.filter", return_value=[cluster]
         ), patch(
             "backend.db_services.mongodb.autofix.mongodb_autofix_ticket.survivor_current_hosts",
             return_value=survivors,
         ):
-            builder.patch_replace_affinity()
+            self._builder(info).patch_replace_affinity()
         spec = info["resource_spec"]["replace-1-shard:9:s1"]
         assert spec["count"] == 2
         assert spec["affinity"] == AffinityEnum.CROSS_SUBZONE_STRONG
         assert spec["tolerance"] == 0.33
-        assert spec["location_spec"] == {"city": "深圳", "sub_zone_ids": [5, 6]}
-        assert "include_or_exclue" not in spec["location_spec"]
-        assert [item["bk_host_id"] for item in spec["current_hosts"]] == [8, 99]
+        assert spec["location_spec"] == {
+            "bk_cloud_region": "ap-shenzhen",
+            "exclude_bk_cloud_zone_list": ["ap-shenzhen-1"],
+        }
+        assert "bk_cloud_zone_list" not in spec["location_spec"]
+        assert "city" not in spec["location_spec"]
+        assert [item["bk_host_id"] for item in spec["current_hosts"]] == [8, 98]
+        built = build_v2_apply_params({"details": [{**spec, "group_mark": "replace-1-shard:9:s1"}]})
+        assert built["details"][0]["location_spec"]["exclude_bk_cloud_zone_list"] == ["ap-shenzhen-1"]
+
+    def test_includes_cloud_zones_only_when_count_is_enough(self):
+        hosts = [_host("127.0.0.1", bk_host_id=11), _host("127.0.0.2", bk_host_id=12)]
+        info = {
+            "cluster_ids": [9],
+            "mongod_list": hosts,
+            "mongos_list": [],
+            "resource_spec": {"127.0.0.1": {"location_spec": {"exclude_bk_cloud_zone_list": ["ap-shenzhen-1"]}}},
+        }
+        cluster = SimpleNamespace(
+            id=9,
+            bk_cloud_id=0,
+            bk_cloud_region="ap-shenzhen",
+            cloud_zone_list=["ap-shenzhen-2", "ap-shenzhen-3", "ap-shenzhen-4"],
+            disaster_tolerance_level=AffinityEnum.CROSS_SUBZONE_STRONG,
+        )
+        with patch(
+            "backend.ticket.builders.mongodb.mongo_autofix.Cluster.objects.filter", return_value=[cluster]
+        ), patch(
+            "backend.db_services.mongodb.autofix.mongodb_autofix_ticket.survivor_current_hosts",
+            return_value=[],
+        ):
+            self._builder(info).patch_replace_affinity()
+        location = info["resource_spec"]["replace-1-shard:9:s1"]["location_spec"]
+        assert location["exclude_bk_cloud_zone_list"] == ["ap-shenzhen-1"]
+        assert location["bk_cloud_zone_list"] == ["ap-shenzhen-2", "ap-shenzhen-3", "ap-shenzhen-4"]
+
+    def test_applied_hosts_keep_cloud_zone(self):
+        inner = SimpleNamespace(
+            details={
+                "ticket_data": {
+                    "infos": [
+                        {
+                            "mongod_list": [{"ip": "127.0.0.1"}],
+                            "mongos_list": [],
+                            "127.0.0.1": [
+                                {
+                                    "ip": "127.0.0.21",
+                                    "bk_host_id": 21,
+                                    "bk_cloud_zone": "ap-shenzhen-2",
+                                    "sub_zone": "a",
+                                    "sub_zone_id": 1,
+                                    "rack_id": 2,
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        )
+        ticket = SimpleNamespace(flows=SimpleNamespace(filter=lambda **_kwargs: SimpleNamespace(first=lambda: inner)))
+        hosts = applied_hosts_as_current(ticket)
+        assert hosts == [
+            {
+                "ip": "127.0.0.21",
+                "bk_host_id": 21,
+                "sub_zone": "a",
+                "sub_zone_id": "1",
+                "rack_id": "2",
+                "bk_cloud_zone": "ap-shenzhen-2",
+            }
+        ]
 
 
 class TestGroupSlot:
@@ -183,6 +280,7 @@ class TestMultiShardAffinity:
                 bk_sub_zone="a",
                 bk_sub_zone_id=1,
                 bk_rack_id=2,
+                bk_cloud_zone="ap-shenzhen-2",
                 machine_type=MachineType.MONGODB.value,
             ),
             9: SimpleNamespace(
@@ -191,6 +289,7 @@ class TestMultiShardAffinity:
                 bk_sub_zone="b",
                 bk_sub_zone_id=2,
                 bk_rack_id=3,
+                bk_cloud_zone="ap-shenzhen-3",
                 machine_type=MachineType.MONGODB.value,
             ),
             10: SimpleNamespace(
@@ -199,6 +298,7 @@ class TestMultiShardAffinity:
                 bk_sub_zone="c",
                 bk_sub_zone_id=3,
                 bk_rack_id=4,
+                bk_cloud_zone="ap-shenzhen-4",
                 machine_type=MachineType.MONGODB.value,
             ),
         }

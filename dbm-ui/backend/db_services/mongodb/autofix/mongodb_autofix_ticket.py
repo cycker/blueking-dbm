@@ -73,101 +73,114 @@ def _autofix_followup_remark(prefix: str, core: MongoAutofixCore) -> str:
     return _(base)
 
 
-def mongos_get_resource_spec(cluster_id: int, mongos_list: list) -> dict:
-    """获取申请机器规格信息，mongos申请机器，判断如果一半机器在同一园区，则排除该园区，否则任意园区"""
-
-    include_or_exclue = True
-    sub_zone_ids = []
-    # 获取mongos的机器
-    all_mongos = Cluster.objects.get(id=cluster_id).proxyinstance_set.all()
-    # 获取健康mongos机器在园区的比重 {sub_zone_id: number}
-    health_mongos_number = len(all_mongos) - len(mongos_list)  # 所有健康mongos的数量
-    health_mongos_sub_zone = {}  # 健康mongos在每个园区的数量
-    for mongos in all_mongos:
-        if mongos.machine.ip in [host["ip"] for host in mongos_list]:
+def majority_exclude_cloud_zones(zones) -> list:
+    """健康机器里某个云可用区占比 >= 50% 时排除它。空串不参与统计，只排除第一个达到阈值的。"""
+    counts = {}
+    total = 0
+    for zone in zones:
+        zone = str(zone or "").strip()
+        if not zone:
             continue
-        if not health_mongos_sub_zone.get(str(mongos.machine.bk_sub_zone_id)):
-            health_mongos_sub_zone[str(mongos.machine.bk_sub_zone_id)] = 0
-        health_mongos_sub_zone[str(mongos.machine.bk_sub_zone_id)] += 1
-    #  健康mongos在每个园区的机器数量占所有健康mongos的数量的百分比
-    if health_mongos_number > 0:
-        mongos_sub_zone_percent = {
-            sub_zone: num / health_mongos_number for sub_zone, num in health_mongos_sub_zone.items()
-        }
-        for sub_zone, sub_zone_percent in mongos_sub_zone_percent.items():
-            if sub_zone_percent >= 0.5:
-                include_or_exclue = False
-                sub_zone_ids.append(int(sub_zone))
-                break
+        total += 1
+        counts[zone] = counts.get(zone, 0) + 1
+    if total <= 0:
+        return []
+    for zone, num in counts.items():
+        if num / total >= 0.5:
+            return [zone]
+    return []
 
+
+def cloud_replace_location_spec(bk_cloud_region: str, exclude_zones=None) -> dict:
+    """自愈替换的 V2 位置：同云地域，必要时排除占比过高的可用区。"""
+    from backend.db_services.dbresource.apply_protocol import usable_region
+
+    location = {}
+    region = usable_region(bk_cloud_region)
+    if region:
+        location["bk_cloud_region"] = region
+    zones = []
+    for zone in exclude_zones or []:
+        zone = str(zone or "").strip()
+        if zone and zone not in zones:
+            zones.append(zone)
+    if zones:
+        location["exclude_bk_cloud_zone_list"] = zones
+    return location
+
+
+def grouped_replace_location_spec(cluster, members, original_spec) -> dict:
+    """分组申请保留故障机上算好的排除可用区。
+
+    `bk_cloud_zone_list` 只在条数够 `MIN_ZONE_COUNT_BY_AFFINITY` 时才带上。
+    集群只记了 1 个可用区、同组又要跨可用区申请多台时，带上包含列表会被拒单，这时只排除、不包含。
+    """
+    from backend.db_services.dbresource.apply_protocol import MIN_ZONE_COUNT_BY_AFFINITY
+
+    excludes = []
+    for member in members or []:
+        loc = ((original_spec or {}).get(member.get("ip")) or {}).get("location_spec") or {}
+        for zone in loc.get("exclude_bk_cloud_zone_list") or []:
+            zone = str(zone or "").strip()
+            if zone and zone not in excludes:
+                excludes.append(zone)
+    location = cloud_replace_location_spec(getattr(cluster, "bk_cloud_region", ""), excludes)
+    include = []
+    for zone in getattr(cluster, "cloud_zone_list", None) or []:
+        zone = str(zone or "").strip()
+        if zone and zone not in include and zone not in excludes:
+            include.append(zone)
+    affinity = getattr(cluster, "disaster_tolerance_level", None)
+    min_count = MIN_ZONE_COUNT_BY_AFFINITY.get(affinity)
+    if (
+        include
+        and location.get("bk_cloud_region")
+        and (not min_count or len(members or []) <= 1 or len(include) >= min_count)
+    ):
+        location["bk_cloud_zone_list"] = include
+    return location
+
+
+def _replace_resource_spec(hosts: list, location_spec: dict) -> dict:
     resource_spec = {}
-    for host in mongos_list:
-        effective_sub_zone_ids = [z for z in sub_zone_ids if z]
-        effective_include = include_or_exclue if effective_sub_zone_ids else True
-        resource_spec.update(
-            {
-                host["ip"]: {
-                    "spec_id": host["spec_id"],
-                    "count": 1,
-                    "spec_config": host["spec_config"],
-                    "location_spec": {
-                        "city": host["city"],
-                        "sub_zone_ids": effective_sub_zone_ids,
-                        "include_or_exclue": effective_include,
-                    },
-                    "labels": host.get("labels") or [],
-                    "label_names": host.get("label_names") or [],
-                }
-            }
-        )
-    return resource_spec
-
-
-def mongod_get_resource_spec(cluster_id: int, mongod_list: list) -> dict:
-    """获取申请机器规格信息：优先同城；健康存储实例若某园区占比 >=50% 则排除该园区。"""
-
-    include_or_exclue = True
-    sub_zone_ids = []
-    all_mongod = Cluster.objects.get(id=cluster_id).storageinstance_set.select_related("machine").all()
-    fault_ips = {host["ip"] for host in mongod_list}
-    health_mongod_sub_zone = {}
-    health_mongod_number = 0
-    for inst in all_mongod:
-        if inst.machine.ip in fault_ips:
-            continue
-        health_mongod_number += 1
-        zone_key = str(inst.machine.bk_sub_zone_id)
-        health_mongod_sub_zone[zone_key] = health_mongod_sub_zone.get(zone_key, 0) + 1
-
-    if health_mongod_number > 0:
-        mongod_sub_zone_percent = {
-            sub_zone: num / health_mongod_number for sub_zone, num in health_mongod_sub_zone.items()
-        }
-        for sub_zone, sub_zone_percent in mongod_sub_zone_percent.items():
-            if sub_zone_percent >= 0.5:
-                include_or_exclue = False
-                sub_zone_ids.append(int(sub_zone))
-                break
-
-    resource_spec = {}
-    for host in mongod_list:
-        # 园区 id 为 0/空 表示未打园区，排除无意义且会导致本地资源池申请不到机
-        effective_sub_zone_ids = [z for z in sub_zone_ids if z]
-        effective_include = include_or_exclue if effective_sub_zone_ids else True
+    for host in hosts:
         resource_spec[host["ip"]] = {
             "spec_id": host["spec_id"],
             "count": 1,
             "spec_config": host["spec_config"],
-            "location_spec": {
-                "city": host["city"],
-                "sub_zone_ids": effective_sub_zone_ids,
-                "include_or_exclue": effective_include,
-            },
-            # 与部署/替换单据一致：有标签的资源池必须带 labels，否则只会匹配无标签主机
+            "location_spec": dict(location_spec),
             "labels": host.get("labels") or [],
             "label_names": host.get("label_names") or [],
         }
     return resource_spec
+
+
+def mongos_get_resource_spec(cluster_id: int, mongos_list: list) -> dict:
+    """健康 mongos 若某个云可用区占比 >= 50%，排除该可用区，否则不限可用区。"""
+
+    cluster = Cluster.objects.get(id=cluster_id)
+    fault_ips = {host["ip"] for host in mongos_list}
+    zones = []
+    for mongos in cluster.proxyinstance_set.select_related("machine").all():
+        if mongos.machine.ip in fault_ips:
+            continue
+        zones.append(mongos.machine.bk_cloud_zone)
+    location_spec = cloud_replace_location_spec(cluster.bk_cloud_region, majority_exclude_cloud_zones(zones))
+    return _replace_resource_spec(mongos_list, location_spec)
+
+
+def mongod_get_resource_spec(cluster_id: int, mongod_list: list) -> dict:
+    """健康存储实例若某个云可用区占比 >= 50%，排除该可用区。"""
+
+    cluster = Cluster.objects.get(id=cluster_id)
+    fault_ips = {host["ip"] for host in mongod_list}
+    zones = []
+    for inst in cluster.storageinstance_set.select_related("machine").all():
+        if inst.machine.ip in fault_ips:
+            continue
+        zones.append(inst.machine.bk_cloud_zone)
+    location_spec = cloud_replace_location_spec(cluster.bk_cloud_region, majority_exclude_cloud_zones(zones))
+    return _replace_resource_spec(mongod_list, location_spec)
 
 
 def is_mongos_core(core: MongoAutofixCore) -> bool:
@@ -322,13 +335,18 @@ def ensure_affinity_groups(cluster_id: int, mongos_list: list, mongod_list: list
 
 
 def machine_as_current_host(machine) -> dict:
-    return {
+    host = {
         "ip": machine.ip,
         "bk_host_id": machine.bk_host_id,
         "sub_zone": machine.bk_sub_zone or "0",
         "sub_zone_id": str(machine.bk_sub_zone_id or 0),
         "rack_id": str(machine.bk_rack_id or 0),
     }
+    cloud_zone = str(getattr(machine, "bk_cloud_zone", None) or "").strip()
+    # 空可用区不参与 V2 亲和计算
+    if cloud_zone:
+        host["bk_cloud_zone"] = cloud_zone
+    return host
 
 
 def survivor_current_hosts(cluster: Cluster, affinity_group: str, fault_host_ids: set) -> list:
@@ -351,7 +369,13 @@ def survivor_current_hosts(cluster: Cluster, affinity_group: str, fault_host_ids
         if machine.bk_host_id in fault_host_ids:
             continue
         machines[machine.bk_host_id] = machine
-    return [machine_as_current_host(machine) for machine in machines.values()]
+    hosts = []
+    for machine in machines.values():
+        host = machine_as_current_host(machine)
+        if not host.get("bk_cloud_zone"):
+            continue
+        hosts.append(host)
+    return hosts
 
 
 def build_mongos_list_from_core(core: MongoAutofixCore) -> list:
@@ -409,6 +433,7 @@ def build_mongod_list_from_core(core: MongoAutofixCore) -> list:
             "bk_host_id": machine.bk_host_id,
             "bk_sub_zone": machine.bk_sub_zone,
             "bk_sub_zone_id": machine.bk_sub_zone_id,
+            "bk_cloud_zone": str(machine.bk_cloud_zone or "").strip(),
             "instance_type": machine.machine_type,
             "labels": list(env.MONGODB_AUTOFIX_RESOURCE_LABELS or []),
             "label_names": list(env.MONGODB_AUTOFIX_RESOURCE_LABEL_NAMES or []),
@@ -737,15 +762,17 @@ def applied_hosts_as_current(ticket: Ticket) -> list:
                 if not host_id or host_id in seen:
                     continue
                 seen.add(host_id)
-                found.append(
-                    {
-                        "ip": applied.get("ip"),
-                        "bk_host_id": host_id,
-                        "sub_zone": applied.get("sub_zone") or "0",
-                        "sub_zone_id": str(applied.get("sub_zone_id") or 0),
-                        "rack_id": str(applied.get("rack_id") or 0),
-                    }
-                )
+                current = {
+                    "ip": applied.get("ip"),
+                    "bk_host_id": host_id,
+                    "sub_zone": applied.get("sub_zone") or "0",
+                    "sub_zone_id": str(applied.get("sub_zone_id") or 0),
+                    "rack_id": str(applied.get("rack_id") or 0),
+                }
+                cloud_zone = str(applied.get("bk_cloud_zone") or "").strip()
+                if cloud_zone:
+                    current["bk_cloud_zone"] = cloud_zone
+                found.append(current)
     return found
 
 
